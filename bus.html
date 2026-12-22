@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bus Saathi Live</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+html,body{height:100%;margin:0;font-family:system-ui,sans-serif}
+#map{position:absolute;inset:0 0 150px 0}
+#panel{position:absolute;left:0;right:0;bottom:0;height:150px;padding:12px;box-sizing:border-box;background:#fff;box-shadow:0 -2px 10px #0003;overflow:auto}
+.big{font-size:22px;font-weight:700}.mut{color:#667085;font-size:13px}
+button{width:100%;padding:13px;border:0;border-radius:10px;background:#f59e0b;font-size:16px;font-weight:700;margin-top:6px}
+#home{position:absolute;top:10px;left:50px;right:10px;z-index:1000;background:#fff;padding:8px;border-radius:8px;font-size:13px;box-shadow:0 1px 6px #0004}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="home" style="display:none"><input id="q" placeholder="Ghar ka area (jaise: Thatipur)" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #ccc;border-radius:6px"><div style="display:flex;gap:6px;margin-top:6px"><button id="sq" style="margin:0;padding:8px;font-size:13px">🔍 Dhundo</button><button id="gps" style="margin:0;padding:8px;font-size:13px">📍 Meri location</button></div><div style="margin-top:6px;color:#667085">Ya map pe ghar ke upar tap karo</div></div>
+<div id="panel"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script>
+/* Firebase config (bus-saathi-84292) */
+const firebaseConfig = {
+  apiKey: "AIzaSyCaihjK4Dcwca2bQfUtDxwqOYlsexOTcxs",
+  authDomain: "bus-saathi-84292.firebaseapp.com",
+  databaseURL: "https://bus-saathi-84292-default-rtdb.firebaseio.com",
+  projectId: "bus-saathi-84292",
+  appId: "1:186213072209:web:1e2fcae8510a4f9d6ce770"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+const q = new URLSearchParams(location.search);
+const role = q.get("role") || "parent";           // ?role=driver  ya  ?role=parent
+const bus = q.get("bus");                          // ?bus=GUPT-CODE
+if (!bus) { document.body.innerHTML = '<p style="padding:20px;font-size:18px">Link galat hai. Bus code wala sahi link use karo.</p>'; throw new Error("no bus code"); }
+const ref = db.ref("buses/" + bus);
+const panel = document.getElementById("panel");
+
+const map = L.map("map").setView([26.2183, 78.1828], 13);  // Gwalior
+const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19, attribution: "© OpenStreetMap"}).addTo(map);
+const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {maxZoom: 19, attribution: "Esri"});
+L.control.layers({"Map": osm, "Satellite (ghar dikhte hain)": sat}).addTo(map);
+const busIcon = L.divIcon({html: "🚌", className: "", iconSize: [30, 30], iconAnchor: [15, 15]});
+let busMarker = null;
+
+function dist(a, b, c, d) { // meters (haversine)
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const dLat = r(c - a), dLng = r(d - b);
+  const h = Math.sin(dLat/2)**2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(dLng/2)**2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+if (role === "driver") {
+  panel.innerHTML = '<div class="big" id="ds">Trip band hai</div><input id="pw" type="password" placeholder="Driver password" style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #ccc;border-radius:8px"><button id="go">Login aur trip shuru karo</button>';
+  let watch = null, wake = null;
+  const ds = document.getElementById("ds"), go = document.getElementById("go");
+  go.onclick = async () => {
+    if (watch !== null) {
+      navigator.geolocation.clearWatch(watch); watch = null;
+      if (wake) wake.release();
+      ref.update({running: false});
+      ds.textContent = "Trip band hai"; go.textContent = "Trip shuru karo"; return;
+    }
+    if (!firebase.auth().currentUser) {
+      try { await firebase.auth().signInWithEmailAndPassword(bus + "@bussaathi.in", document.getElementById("pw").value); }
+      catch (e) { ds.textContent = "Password galat ❌"; return; }
+    }
+    try { wake = await navigator.wakeLock.request("screen"); } catch (e) {}
+    watch = navigator.geolocation.watchPosition(p => {
+      const {latitude: lat, longitude: lng, speed} = p.coords;
+      ref.set({lat, lng, speed: speed || 0, ts: Date.now(), running: true}).catch(() => { ds.textContent = "Likhne ki permission nahi ❌"; });
+      ds.textContent = "Location bhej rahe hain ✅";
+      map.setView([lat, lng], 16);
+      if (!busMarker) busMarker = L.marker([lat, lng], {icon: busIcon}).addTo(map);
+      busMarker.setLatLng([lat, lng]);
+    }, e => { ds.textContent = "GPS error: " + e.message; },
+    {enableHighAccuracy: true, maximumAge: 2000});
+    go.textContent = "Trip rokko";
+  };
+} else {
+  document.getElementById("home").style.display = "block";
+  let home = JSON.parse(localStorage.getItem("home") || "null"), homeMarker = null;
+  const setHome = ll => {
+    home = ll; localStorage.setItem("home", JSON.stringify(ll));
+    if (homeMarker) homeMarker.setLatLng(ll); else homeMarker = L.marker(ll).addTo(map);
+    document.getElementById("home").style.display = "none";
+  };
+  if (home) setHome(home);
+  map.on("click", e => setHome([e.latlng.lat, e.latlng.lng]));
+  panel.innerHTML = '<div class="big" id="eta">Bus ka intezaar...</div><div class="mut" id="st"></div><button id="chg" style="width:auto;padding:8px 12px;font-size:13px;background:#eee">🏠 Ghar badlo</button>';
+  document.getElementById("chg").onclick = () => document.getElementById("home").style.display = "block";
+  document.getElementById("sq").onclick = async () => {
+    const t = document.getElementById("q").value.trim(); if (!t) return;
+    try {
+      const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=" + encodeURIComponent(t + ", Gwalior"));
+      const j = await r.json();
+      if (j[0]) { const ll = [+j[0].lat, +j[0].lon]; setHome(ll); map.setView(ll, 17); }
+      else alert("Nahi mila. Map pe ghar ke upar tap karo.");
+    } catch (e) { alert("Search nahi chala. Map pe tap karo."); }
+  };
+  document.getElementById("gps").onclick = () => navigator.geolocation.getCurrentPosition(
+    p => { const ll = [p.coords.latitude, p.coords.longitude]; setHome(ll); map.setView(ll, 17); },
+    () => alert("Location allow karo"), {enableHighAccuracy: true});
+  if (home) map.setView(home, 15);
+  let last = null, notified = false;
+  ref.on("value", s => {
+    const d = s.val();
+    if (!d) return;
+    last = d;
+    if (!busMarker) busMarker = L.marker([d.lat, d.lng], {icon: busIcon}).addTo(map);
+    busMarker.setLatLng([d.lat, d.lng]);
+    if (!home) map.setView([d.lat, d.lng], 15);
+    if (home && d.running) {
+      const m = dist(d.lat, d.lng, home[0], home[1]);
+      const kmh = Math.max(15, (d.speed || 0) * 3.6);        // kam se kam 15 km/h maan lo
+      const mins = Math.max(1, Math.round(m / (kmh * 1000 / 60)));
+      document.getElementById("eta").textContent = m < 150 ? "Bus pahunch gayi 🚌" : "~" + mins + " min me aayegi";
+      if (m < 500 && !notified) {
+        notified = true;
+        if (window.Notification && Notification.permission === "granted") new Notification("Bus 500 m door hai!");
+        else alert("Bus 500 m door hai, bachche ko taiyar karo!");
+      }
+    } else if (!d.running) document.getElementById("eta").textContent = "Trip abhi band hai";
+  });
+  setInterval(() => {
+    if (last) document.getElementById("st").textContent =
+      "Last update: " + Math.round((Date.now() - last.ts) / 1000) + " sec pehle";
+  }, 1000);
+  if (window.Notification && Notification.permission === "default") Notification.requestPermission();
+}
+</script>
+</body>
+</html>
