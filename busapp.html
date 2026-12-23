@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bus Saathi</title>
+<meta name="theme-color" content="#f59e0b">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+html,body{height:100%;margin:0;font-family:system-ui,sans-serif;color:#1b1f2a}
+#map{position:absolute;inset:0 0 290px 0}
+#panel{position:absolute;left:0;right:0;bottom:0;height:290px;box-sizing:border-box;background:#fff;box-shadow:0 -2px 10px #0003;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom,0px)}
+#tabs{display:flex;border-bottom:1px solid #e5e7eb}
+#tabs button{flex:1;padding:12px 2px;border:0;border-bottom:3px solid transparent;background:none;font-size:14px;font-weight:600;color:#667085}
+#tabs button.on{color:#1b1f2a;border-bottom-color:#f59e0b}
+#body{flex:1;overflow:auto;padding:12px}
+.big{font-size:22px;font-weight:700}.mut{color:#667085;font-size:13px;margin-top:2px}
+.btn{display:block;width:100%;box-sizing:border-box;padding:12px;border:0;border-radius:10px;background:#f59e0b;color:#1b1f2a;font-size:16px;font-weight:700;margin-top:8px;text-align:center;text-decoration:none}
+.btn.alt{background:#eef0f4;font-size:14px;padding:9px}
+.btn.call{background:#16a34a;color:#fff}
+input.f{width:100%;box-sizing:border-box;padding:10px;border:1px solid #ccc;border-radius:8px;margin-top:6px;font-size:15px}
+.row{display:flex;align-items:center;gap:8px;padding:9px 0;border-top:1px solid #eee}
+.row .n{width:24px;height:24px;line-height:24px;text-align:center;border-radius:50%;background:#2563eb;color:#fff;font-size:12px;font-weight:700;flex:none}
+.row .t{flex:1}
+.row button{padding:7px 10px;border:0;border-radius:8px;background:#eef0f4;font-size:13px}
+#home{position:absolute;top:10px;left:50px;right:10px;z-index:1000;background:#fff;padding:8px;border-radius:8px;font-size:13px;box-shadow:0 1px 6px #0004;max-height:55%;overflow:auto;display:none}
+</style>
+<script>
+(function () {
+  function icon(n) {
+    const c = document.createElement("canvas"); c.width = c.height = n;
+    const x = c.getContext("2d");
+    x.fillStyle = "#f59e0b"; x.fillRect(0, 0, n, n);
+    x.font = Math.round(n * 0.6) + "px sans-serif"; x.textAlign = "center"; x.textBaseline = "middle";
+    x.fillText("🚌", n / 2, n * 0.55);
+    return c.toDataURL("image/png");
+  }
+  try {
+    const i512 = icon(512), i192 = icon(192);
+    ["icon", "apple-touch-icon"].forEach(r => { const l = document.createElement("link"); l.rel = r; l.href = i192; document.head.appendChild(l); });
+    const base = location.origin + location.pathname;
+    const man = {name: "Bus Saathi", short_name: "Bus Saathi", start_url: base, scope: base.replace(/[^\/]*$/, ""),
+      display: "standalone", background_color: "#f59e0b", theme_color: "#f59e0b",
+      icons: [{src: i192, sizes: "192x192", type: "image/png"}, {src: i512, sizes: "512x512", type: "image/png"}]};
+    const ml = document.createElement("link"); ml.rel = "manifest";
+    ml.href = URL.createObjectURL(new Blob([JSON.stringify(man)], {type: "application/manifest+json"}));
+    document.head.appendChild(ml);
+  } catch (e) {}
+})();
+</script>
+</head>
+<body>
+<div id="map"></div>
+<div id="home">
+  <input id="q" class="f" style="margin-top:0" placeholder="Ghar ka area (jaise: Thatipur)">
+  <div style="display:flex;gap:6px;margin-top:6px">
+    <button id="sq" class="btn alt" style="margin:0">🔍 Dhundo</button>
+    <button id="gps" class="btn alt" style="margin:0">📍 Meri location</button>
+  </div>
+  <div class="mut" style="margin-top:6px">Ya map pe ghar ke upar tap karo, ya Stops tab se apna stop chuno</div>
+  <div id="res"></div>
+</div>
+<div id="panel"><div id="tabs"></div><div id="body"></div></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyCaihjK4Dcwca2bQfUtDxwqOYlsexOTcxs",
+  authDomain: "bus-saathi-84292.firebaseapp.com",
+  databaseURL: "https://bus-saathi-84292-default-rtdb.firebaseio.com",
+  projectId: "bus-saathi-84292",
+  appId: "1:186213072209:web:1e2fcae8510a4f9d6ce770"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database(), auth = firebase.auth();
+
+const q = new URLSearchParams(location.search);
+const $ = id => document.getElementById(id);
+let sb = null, sr = null, savedHome = null, savedHomeName = "";
+try { sb = localStorage.getItem("bus"); sr = localStorage.getItem("role"); savedHome = JSON.parse(localStorage.getItem("home") || "null"); savedHomeName = localStorage.getItem("homeName") || ""; } catch (e) {}
+const role = q.get("role") || sr || "parent";
+const bus = q.get("bus") || sb;
+try { if (q.get("bus")) localStorage.setItem("bus", bus); if (q.get("role")) localStorage.setItem("role", role); } catch (e) {}
+if (!bus) { document.body.innerHTML = '<p style="padding:20px;font-size:18px">Link galat hai. Bus code wala sahi link use karo.</p>'; throw new Error("no bus code"); }
+const ref = db.ref("buses/" + bus);
+
+function h(tag, a, ...kids) {
+  const e = document.createElement(tag);
+  if (a) for (const [k, v] of Object.entries(a)) {
+    if (k === "style") e.style.cssText = v; else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e[k] = v; else e.setAttribute(k, v);
+  }
+  kids.flat().forEach(c => e.append(c));
+  return e;
+}
+function dist(a, b, c, d) {
+  const R = 6371000, r = x => x * Math.PI / 180, dLat = r(c - a), dLng = r(d - b);
+  const k = Math.sin(dLat / 2) ** 2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(k));
+}
+function ring() {
+  try { navigator.vibrate && navigator.vibrate([600, 200, 600, 200, 900]); } catch (e) {}
+  try { const c = new (window.AudioContext || window.webkitAudioContext)(); [0, 0.5, 1].forEach(t => { const o = c.createOscillator(); o.frequency.value = 880; o.connect(c.destination); o.start(c.currentTime + t); o.stop(c.currentTime + t + 0.3); }); } catch (e) {}
+}
+function etaOf(m, speed) { const kmh = Math.max(15, (speed || 0) * 3.6); return Math.max(1, Math.round(m / (kmh * 1000 / 60))); }
+
+// ---------- map ----------
+const map = L.map("map").setView([26.2183, 78.1828], 13);
+const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19, attribution: "© OpenStreetMap"}).addTo(map);
+const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {maxZoom: 19, maxNativeZoom: 17, attribution: "Esri"});
+L.control.layers({"Map": osm, "Satellite (ghar dikhte hain)": sat}).addTo(map);
+const busIcon = L.divIcon({html: '<div style="font-size:34px;line-height:48px;text-align:center;width:48px;height:48px;border-radius:50%;background:#fff;border:3px solid #f59e0b;box-shadow:0 2px 8px #0006">🚌</div>', className: "", iconSize: [48, 48], iconAnchor: [24, 24]});
+const trailLine = L.polyline([], {color: "#f59e0b", weight: 6, opacity: 0.85}).addTo(map);
+const routeLine = L.polyline([], {color: "#2563eb", weight: 4, dashArray: "8 8", opacity: 0.7}).addTo(map);
+let busMarker = null, stopMarkers = [], homeMarker = null;
+
+// ---------- shared state ----------
+let info = {school: "", busName: "", driverName: "", driverPhone: "", stops: []};
+let lastPos = null, home = savedHome, homeName = savedHomeName, etaText = "Bus ka intezaar...", notified = false, centered = false;
+let tab = role === "driver" ? "Trip" : "Bus";
+const TABS = role === "driver" ? ["Trip", "Setup"] : ["Bus", "Jaankari", "Stops"];
+const LABEL = {Bus: "🚌 Bus", Jaankari: "ℹ️ Jaankari", Stops: "📍 Stops", Trip: "▶ Trip", Setup: "⚙ Setup"};
+
+function renderTabs() {
+  $("tabs").replaceChildren(...TABS.map(t => h("button", {class: t === tab ? "on" : "", onclick: () => { tab = t; renderTabs(); renderBody(); }, text: LABEL[t]})));
+}
+function renderBody() {
+  const b = $("body");
+  if (tab === "Bus") b.replaceChildren(...viewBus());
+  else if (tab === "Jaankari") b.replaceChildren(...viewInfo());
+  else if (tab === "Stops") b.replaceChildren(...viewStops());
+  else if (tab === "Trip") b.replaceChildren(...viewTrip());
+  else b.replaceChildren(...viewSetup());
+}
+
+// ---------- stops on map ----------
+function drawStops() {
+  stopMarkers.forEach(m => map.removeLayer(m)); stopMarkers = [];
+  info.stops.forEach((s, i) => {
+    const m = L.marker([s.lat, s.lng], {icon: L.divIcon({html: '<div style="background:#2563eb;color:#fff;border-radius:50%;width:26px;height:26px;line-height:26px;text-align:center;font-size:13px;font-weight:700;border:2px solid #fff;box-shadow:0 1px 4px #0006">' + (i + 1) + '</div>', className: "", iconSize: [26, 26], iconAnchor: [13, 13]})}).addTo(map);
+    m.bindTooltip(s.name); stopMarkers.push(m);
+  });
+  routeLine.setLatLngs(info.stops.map(s => [s.lat, s.lng]));
+}
+ref.child("info").on("value", s => {
+  const v = s.val() || {};
+  let st = v.stops || []; if (!Array.isArray(st)) st = Object.values(st);
+  info = {school: v.school || "", busName: v.busName || "", driverName: v.driverName || "", driverPhone: v.driverPhone || "", stops: st.filter(x => x && x.lat != null)};
+  drawStops();
+  if (role === "driver" && tab === "Setup" && $("f-school")) { fillForm(); renderStopsEdit(); } else renderBody();
+});
+ref.child("trail").on("value", s => { const v = s.val(); if (v) trailLine.setLatLngs(v); });
+
+// ---------- PARENT ----------
+function setHome(ll, name) {
+  home = ll; homeName = name || "";
+  try { localStorage.setItem("home", JSON.stringify(ll)); localStorage.setItem("homeName", homeName); } catch (e) {}
+  if (homeMarker) homeMarker.setLatLng(ll); else homeMarker = L.marker(ll).addTo(map);
+  $("home").style.display = "none"; updateEta(); renderBody();
+}
+function updateEta() {
+  const d = lastPos;
+  if (!d) { etaText = "Bus ka intezaar..."; return; }
+  if (!d.running) { etaText = "Trip abhi band hai"; notified = false; return; }
+  if (!home) { etaText = "Pehle apna ghar ya stop chuno"; return; }
+  const m = dist(d.lat, d.lng, home[0], home[1]);
+  etaText = m < 150 ? "Bus pahunch gayi 🚌" : "~" + etaOf(m, d.speed) + " min me aayegi · " + (m / 1000).toFixed(1) + " km";
+  if (m < 500 && !notified) {
+    notified = true; ring();
+    if (window.Notification && Notification.permission === "granted") new Notification("Bus 500 m door hai!");
+    alert("Bus 500 m door hai, bachche ko taiyar karo!");
+  }
+}
+function viewBus() {
+  return [
+    h("div", {class: "big", text: etaText}),
+    h("div", {class: "mut", id: "st", text: lastPos ? "Last update: " + Math.round((Date.now() - lastPos.ts) / 1000) + " sec pehle" : ""}),
+    h("div", {class: "mut", text: home ? "Aapka stop/ghar: " + (homeName || "map par chuna hua") : "Ghar abhi chuna nahi hai"}),
+    h("button", {class: "btn alt", onclick: () => { $("home").style.display = "block"; }, text: "🏠 Ghar badlo / chuno"})
+  ];
+}
+function viewInfo() {
+  const phone = String(info.driverPhone).replace(/[^0-9+]/g, "");
+  if (!info.school && !info.busName && !info.driverName) return [h("div", {class: "mut", text: "School ne abhi bus ki jaankari nahi bhari hai."})];
+  return [
+    h("div", {class: "big", text: info.school || "School"}),
+    h("div", {class: "mut", text: "Bus: " + (info.busName || "-")}),
+    h("div", {style: "margin-top:10px;font-size:16px", text: "Driver: " + (info.driverName || "-")}),
+    phone ? h("a", {class: "btn call", href: "tel:" + phone, text: "📞 Driver ko call karo (" + phone + ")"}) : ""
+  ];
+}
+function viewStops() {
+  if (!info.stops.length) return [h("div", {class: "mut", text: "Abhi koi stop nahi jodi gayi hai."})];
+  return [h("div", {class: "mut", text: "Apna stop chuno, ETA us hisaab se dikhega"}), ...info.stops.map((s, i) => {
+    let t = "";
+    if (lastPos && lastPos.running) { const m = dist(lastPos.lat, lastPos.lng, s.lat, s.lng); t = "~" + etaOf(m, lastPos.speed) + " min · " + (m / 1000).toFixed(1) + " km"; }
+    const mine = home && Math.abs(home[0] - s.lat) < 1e-6 && Math.abs(home[1] - s.lng) < 1e-6;
+    return h("div", {class: "row"}, h("div", {class: "n", text: i + 1}), h("div", {class: "t"}, h("div", {text: s.name}), h("div", {class: "mut", text: t})),
+      h("button", {text: mine ? "✅ Mera stop" : "Mera stop", onclick: () => { setHome([s.lat, s.lng], s.name); map.setView([s.lat, s.lng], 16); tab = "Bus"; renderTabs(); renderBody(); }}));
+  })];
+}
+
+// ---------- DRIVER ----------
+let watch = null, wake = null, trail = [], lastTrailWrite = 0, dStatus = "Trip band hai", adding = null, msg = "";
+function loginRow() {
+  if (auth.currentUser) return "";
+  const pw = h("input", {class: "f", type: "password", placeholder: "Driver password", id: "pw"});
+  return h("div", {style: "margin-bottom:8px"}, pw, h("button", {class: "btn alt", text: "🔑 Login", onclick: async () => {
+    try { await auth.signInWithEmailAndPassword(bus + "@bussaathi.in", pw.value); } catch (e) { dStatus = "Password galat ❌"; renderBody(); }
+  }}));
+}
+auth.onAuthStateChanged(() => { if (role === "driver") renderBody(); });
+function viewTrip() {
+  return [loginRow(), h("div", {class: "big", text: dStatus}),
+    h("button", {class: "btn", text: watch !== null ? "Trip rokko" : "Trip shuru karo", onclick: toggleTrip}),
+    h("div", {class: "mut", style: "margin-top:8px", text: "Trip chalte waqt is screen ko on rakho."})];
+}
+async function toggleTrip() {
+  if (watch !== null) {
+    navigator.geolocation.clearWatch(watch); watch = null; if (wake) wake.release();
+    ref.child("pos").update({running: false}); dStatus = "Trip band hai"; renderBody(); return;
+  }
+  if (!auth.currentUser) { dStatus = "Pehle login karo 🔑"; renderBody(); return; }
+  trail = []; ref.child("trail").remove().catch(() => {});
+  try { wake = await navigator.wakeLock.request("screen"); } catch (e) {}
+  watch = navigator.geolocation.watchPosition(p => {
+    const {latitude: lat, longitude: lng, speed} = p.coords;
+    ref.child("pos").set({lat, lng, speed: speed || 0, ts: Date.now(), running: true}).catch(() => { dStatus = "Likhne ki permission nahi ❌"; renderBody(); });
+    const lp = trail[trail.length - 1];
+    if (!lp || dist(lp[0], lp[1], lat, lng) > 25) { trail.push([+lat.toFixed(5), +lng.toFixed(5)]); if (trail.length > 300) trail.shift(); trailLine.setLatLngs(trail); }
+    if (Date.now() - lastTrailWrite > 15000) { lastTrailWrite = Date.now(); ref.child("trail").set(trail).catch(() => {}); }
+    if (!busMarker) busMarker = L.marker([lat, lng], {icon: busIcon}).addTo(map);
+    busMarker.setLatLng([lat, lng]); map.setView([lat, lng], 16);
+    if (dStatus !== "Location bhej rahe hain ✅") { dStatus = "Location bhej rahe hain ✅"; if (tab === "Trip") renderBody(); }
+  }, e => { dStatus = "GPS error: " + e.message; renderBody(); }, {enableHighAccuracy: true, maximumAge: 2000});
+  dStatus = "GPS dhundh rahe hain..."; renderBody();
+}
+function fillForm() {
+  [["school", "f-school"], ["busName", "f-bus"], ["driverName", "f-driver"], ["driverPhone", "f-phone"]].forEach(([k, id]) => { const e = $(id); if (e && !e.value) e.value = info[k] || ""; });
+}
+function saveInfo(note) {
+  if (!auth.currentUser) { msg = "Pehle login karo 🔑"; renderBody(); return; }
+  const v = id => ($(id) ? $(id).value.trim() : "");
+  const data = {school: v("f-school") || info.school, busName: v("f-bus") || info.busName, driverName: v("f-driver") || info.driverName, driverPhone: v("f-phone") || info.driverPhone, stops: info.stops};
+  ref.child("info").set(data).then(() => { if ($("smsg")) $("smsg").textContent = note || "Save ho gaya ✅"; }).catch(() => { if ($("smsg")) $("smsg").textContent = "Save nahi hua ❌"; });
+}
+function renderStopsEdit() {
+  const box = $("stl"); if (!box) return;
+  box.replaceChildren(...info.stops.map((s, i) => h("div", {class: "row"}, h("div", {class: "n", text: i + 1}), h("div", {class: "t", text: s.name}),
+    h("button", {text: "✕", onclick: () => { info.stops.splice(i, 1); drawStops(); renderStopsEdit(); saveInfo("Stop hata di ✅"); }}))));
+}
+function addStop(name, lat, lng) {
+  info.stops.push({name, lat: +lat.toFixed(6), lng: +lng.toFixed(6)}); drawStops(); renderStopsEdit(); saveInfo("Stop jud gayi ✅");
+}
+function viewSetup() {
+  const inp = (id, ph, type) => h("input", {class: "f", id, placeholder: ph, type: type || "text"});
+  return [loginRow(), h("div", {class: "mut", text: "Bus ki jaankari"}),
+    inp("f-school", "School ka naam"), inp("f-bus", "Bus ka naam/number (jaise: Bus 1)"), inp("f-driver", "Driver ka naam"), inp("f-phone", "Driver ka phone number", "tel"),
+    h("button", {class: "btn", text: "💾 Jaankari save karo", onclick: () => saveInfo()}),
+    h("div", {class: "mut", style: "margin-top:12px", text: "Stops jodo (bachon ke utarne/chadhne ki jagah)"}),
+    inp("f-stop", "Stop ka naam (jaise: Thatipur Chauraha)"),
+    h("button", {class: "btn alt", text: "🗺 Map pe tap karke jodo", onclick: () => {
+      const n = $("f-stop").value.trim(); if (!n) { $("smsg").textContent = "Pehle stop ka naam likho"; return; }
+      adding = n; $("smsg").textContent = "Ab map pe stop ki jagah tap karo 👆"; }}),
+    h("button", {class: "btn alt", text: "📍 Meri abhi ki location se jodo", onclick: () => {
+      const n = $("f-stop").value.trim(); if (!n) { $("smsg").textContent = "Pehle stop ka naam likho"; return; }
+      navigator.geolocation.getCurrentPosition(p => { addStop(n, p.coords.latitude, p.coords.longitude); $("f-stop").value = ""; }, () => { $("smsg").textContent = "Location allow karo"; }, {enableHighAccuracy: true}); }}),
+    h("div", {id: "smsg", class: "mut", style: "margin-top:6px;font-weight:600", text: msg}),
+    h("div", {id: "stl"})];
+}
+// after Setup renders, fill fields
+const _rb = renderBody;
+renderBody = function () { _rb(); if (role === "driver" && tab === "Setup") { fillForm(); renderStopsEdit(); } };
+
+// ---------- map clicks ----------
+map.on("click", e => {
+  if (role === "driver") {
+    if (adding) { const n = adding; adding = null; addStop(n, e.latlng.lat, e.latlng.lng); if ($("f-stop")) $("f-stop").value = ""; }
+  } else setHome([e.latlng.lat, e.latlng.lng], "");
+});
+
+// ---------- parent live data + search ----------
+if (role !== "driver") {
+  $("home").style.display = home ? "none" : "block";
+  if (home) { homeMarker = L.marker(home).addTo(map); map.setView(home, 15); }
+  ref.child("pos").on("value", s => {
+    const d = s.val(); if (!d) return;
+    lastPos = d;
+    if (!busMarker) busMarker = L.marker([d.lat, d.lng], {icon: busIcon}).addTo(map);
+    busMarker.setLatLng([d.lat, d.lng]);
+    if (!home && !centered) { map.setView([d.lat, d.lng], 15); centered = true; }
+    updateEta(); if (tab === "Bus" || tab === "Stops") renderBody();
+  });
+  setInterval(() => { if (lastPos && $("st")) $("st").textContent = "Last update: " + Math.round((Date.now() - lastPos.ts) / 1000) + " sec pehle"; }, 1000);
+  $("sq").onclick = async () => {
+    const t = $("q").value.trim(); if (!t) return;
+    const res = $("res"); res.textContent = "Dhundh rahe hain...";
+    try {
+      const base = "https://nominatim.openstreetmap.org/search?format=json&limit=8&countrycodes=in&accept-language=hi,en";
+      let j = await (await fetch(base + "&bounded=1&viewbox=77.9,26.5,78.4,25.95&q=" + encodeURIComponent(t))).json();
+      if (!j.length) j = await (await fetch(base + "&q=" + encodeURIComponent(t + ", Gwalior"))).json();
+      if (!j.length) { res.textContent = "Nahi mila. Map pe tap karo ya Meri location dabao."; return; }
+      res.replaceChildren(...j.map(x => h("div", {style: "padding:9px 0;border-top:1px solid #eee", text: "📍 " + x.display_name.split(",").slice(0, 3).join(","),
+        onclick: () => { const ll = [+x.lat, +x.lon]; setHome(ll, ""); map.setView(ll, 17); res.replaceChildren(); }})));
+    } catch (e) { res.textContent = "Search nahi chala. Map pe tap karo."; }
+  };
+  $("gps").onclick = () => navigator.geolocation.getCurrentPosition(
+    p => { const ll = [p.coords.latitude, p.coords.longitude]; setHome(ll, "Meri location"); map.setView(ll, 17); },
+    () => alert("Location allow karo"), {enableHighAccuracy: true});
+  if (window.Notification && Notification.permission === "default") Notification.requestPermission();
+}
+
+renderTabs(); renderBody();
+</script>
+</body>
+</html>
