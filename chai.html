@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rahul Chai Order</title>
+<meta name="claude:search" content="An order page for a tea stall. A customer picks tea, coffee and, if 18 or older, cigarettes, adds name and address, and sends the order on WhatsApp.">
+<style>
+:root{--bg:#f3f6f4;--card:#fff;--ink:#14231d;--line:#cdd9d2;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f1713;--card:#18231e;--ink:#e8f0ec;--line:#31443a;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f1713;--card:#18231e;--ink:#e8f0ec;--line:#31443a;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:12px}
+header{background:#12463a;color:#fff4dc;border-radius:14px;padding:18px;text-align:center}h1{margin:0;color:#f6b73c}
+.item{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0}
+.item span{flex:1}summary{padding:10px 0;cursor:pointer}
+button,input,textarea,#send{font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:10px}
+.item button{width:46px;font-weight:700}
+input,textarea{width:100%;margin-bottom:8px}
+#send{display:block;text-align:center;background:#12703f;color:#fff;font-weight:700;text-decoration:none;padding:15px}
+</style>
+</head>
+<body><main>
+<header><h1>Rahul Chai</h1>Ghar baithe garam chai mangwayein</header>
+<div id="menu"></div>
+<details><summary><b>Cigarette (sirf 18+)</b></summary>
+<p>Dhoomrapaan sehat ke liye haanikarak hai. Khuli stick kam se kam 5.</p>
+<div id="cig"></div>
+<label><input type="checkbox" id="age" style="width:auto"> Meri umar 18 saal ya zyada hai, delivery par ID dikhaunga</label>
+</details>
+<h2 id="total">Total: ₹0</h2>
+<p>Kam se kam order ₹200. Delivery charge ₹50 alag.</p>
+<input id="name" placeholder="Aapka naam" aria-label="Aapka naam">
+<input id="phone" type="tel" placeholder="Mobile number" aria-label="Mobile number">
+<button id="loc" type="button" style="width:100%;margin-bottom:8px">📍 Meri location jodein</button>
+<p><small id="locmsg" role="status"></small><br><small>Address: © OpenStreetMap contributors</small></p>
+<textarea id="addr" rows="2" placeholder="Ghar ka pata" aria-label="Ghar ka pata"></textarea>
+<a id="send" href="#" target="_blank" rel="noopener">WhatsApp par order bhejein</a>
+<p id="msg" role="status"></p>
+<p style="text-align:right"><small>Made by Ankit Pathak</small></p>
+</main>
+<script>
+// Dukaan ki jaankari yahan badlein
+const OWNER='918871755431';
+const MIN=200,DELIVERY=50;
+// naam, ek stick ka rate, packet mein stick
+const CIG=[['Gold Flake',15,10],['Advance',15,10],['Indimint',15,10],['Gold Flake Mint',15,10],['Badi Gold Flake',25,10],['Connect',25,20],['Clove Mix',25,10],['American Clove',20,10],['American Fruit',20,10],['Mild',25,10],['Ultra',25,10],['Regular',25,10],['Flake Mint',10,10]];
+const MENU=[['Adrak chai',10],['Kulhad chai',20],['Special chai',30],['Coffee',30]];
+const $=id=>document.getElementById(id);
+const items=[];
+let map='';
+$('loc').onclick=()=>{
+ if(!navigator.geolocation){$('locmsg').textContent='Is browser mein location nahi chalti.';return}
+ $('locmsg').textContent='Location dhoondh rahe hain…';
+ navigator.geolocation.getCurrentPosition(async p=>{
+  const {latitude:la,longitude:lo,accuracy:ac}=p.coords;
+  map='https://maps.google.com/?q='+la+','+lo;
+  $('locmsg').textContent='Location jud gayi (lagbhag '+Math.round(ac)+' meter tak sahi). Makaan number aur landmark check karein.';
+  try{const r=await fetch('https://nominatim.openstreetmap.org/reverse?format=json&accept-language=hi&lat='+la+'&lon='+lo);
+   const j=await r.json();if(j.display_name&&!$('addr').value.trim())$('addr').value=j.display_name}
+  catch(x){$('locmsg').textContent+=' Address apne aap nahi bhar paya, khud likhein.'}
+ },()=>$('locmsg').textContent='Location nahi mili. Phone ki location on karke Allow dabayein.',{enableHighAccuracy:true,timeout:15000,maximumAge:0});
+};
+const sum=()=>items.reduce((s,x)=>s+x.price*x.q,0);
+const update=()=>$('total').textContent=sum()?'Total: ₹'+(sum()+DELIVERY)+' (delivery ₹'+DELIVERY+' samet)':'Total: ₹0';
+function row(box,label,price,min,cig,line){
+ const x={price,q:0,cig,line};items.push(x);
+ const d=document.createElement('div');d.className='item';
+ d.innerHTML='<span><b>'+label+'</b><br>₹'+price+'</span><button aria-label="Kam karein">−</button><b>0</b><button aria-label="Badhayein">+</button>';
+ const [less,more]=d.querySelectorAll('button'),count=d.querySelectorAll('b')[1];
+ const set=q=>{x.q=q;count.textContent=q;update()};
+ less.onclick=()=>set(x.q<=min?0:x.q-1);more.onclick=()=>set(x.q?x.q+1:min);box.append(d);
+}
+MENU.forEach(([n,p])=>row($('menu'),n,p,1,false,n));
+CIG.forEach(([n,p,k])=>{row($('cig'),n+' (stick)',p,5,true,n+' stick');row($('cig'),n+' (packet, '+k+' stick)',p*k,1,true,n+' packet of '+k)});
+$('send').onclick=e=>{
+ const name=$('name').value.trim(),phone=$('phone').value.trim(),addr=$('addr').value.trim();
+ if(sum()<MIN){e.preventDefault();$('msg').textContent='Kam se kam ₹'+MIN+' ka order karein. ₹'+(MIN-sum())+' aur jodein.';return}
+ if(items.some(x=>x.cig&&x.q)&&!$('age').checked){e.preventDefault();$('msg').textContent='Cigarette ke liye 18+ wale box par tick karein.';return}
+ if(!name||!phone||!addr){e.preventDefault();$('msg').textContent='Naam, number aur pata bharein.';return}
+ const lines=items.filter(x=>x.q).map(x=>x.q+' x '+x.line+' = ₹'+x.q*x.price);
+ if(items.some(x=>x.cig&&x.q))lines.push('18+ ID delivery par check karein');
+ lines.push('Delivery = ₹'+DELIVERY);
+ $('send').href='https://wa.me/'+OWNER+'?text='+encodeURIComponent('Rahul Chai order\n'+lines.join('\n')+'\nTotal: ₹'+(sum()+DELIVERY)+'\nNaam: '+name+'\nNumber: '+phone+'\nPata: '+addr+(map?'\nMap: '+map:''));
+ $('msg').textContent='WhatsApp mein Send dabayein, tabhi order pahunchega.';
+};
+</script>
+</body></html>
